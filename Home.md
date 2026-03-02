@@ -47,5 +47,28 @@ Welcome to the Patent-GPT project wiki.
 ## Repository
 
 - **GitHub:** [Patent-GPT](https://github.com/PatentTRIZbasedAI20260226110030/Patent-GPT)
-- **Main branch:** `main`
+- **Main branch:** `develop`
 - **Development branch:** `develop`
+
+## Latest Sync (2026-03-02)
+
+### Figma/UI Alignment Round (Completed)
+
+- Milestone: **Figma/UI Wireframe Alignment Round (2026-03-02)** (`#11`) — Closed
+- Completed issues:
+  - [#27](https://github.com/PatentTRIZbasedAI20260226110030/Patent-GPT/issues/27) Context lock with Figma MCP + Context7
+  - [#28](https://github.com/PatentTRIZbasedAI20260226110030/Patent-GPT/issues/28) Backend contract alignment for wireframe fields
+  - [#29](https://github.com/PatentTRIZbasedAI20260226110030/Patent-GPT/issues/29) Frontend UI/data alignment across 9 screens
+  - [#30](https://github.com/PatentTRIZbasedAI20260226110030/Patent-GPT/issues/30) Verification: backend tests + frontend build
+  - [#31](https://github.com/PatentTRIZbasedAI20260226110030/Patent-GPT/issues/31) Documentation sync (README/README.ko/CLAUDE)
+
+### Verification Status
+
+- Backend: `pytest` passed (`26 passed`)
+- Backend lint: `ruff check .` passed
+- Frontend: `npm run build` passed
+
+### Remaining Backlog
+
+- `v0.5.0 · Intelligence Layer` milestone remains open by design (issues `#21`-`#25`).
+- Those items are intentionally out of scope for this synchronization round and were annotated with status comments.
