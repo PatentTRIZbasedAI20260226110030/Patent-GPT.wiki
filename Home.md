@@ -68,7 +68,14 @@ Welcome to the Patent-GPT project wiki.
 - Backend lint: `ruff check .` passed
 - Frontend: `npm run build` passed
 
+### GitHub Actions Status
+
+- Active workflow: `pages-build-deployment`
+- Recent 8 runs: **7 success**, **1 cancelled**, **0 failed**
+- Latest successful run: [Run 22485323562](https://github.com/PatentTRIZbasedAI20260226110030/Patent-GPT/actions/runs/22485323562)
+
 ### Remaining Backlog
 
 - `v0.5.0 · Intelligence Layer` milestone remains open by design (issues `#21`-`#25`).
 - Those items are intentionally out of scope for this synchronization round and were annotated with status comments.
+- Project board fine-grained sync requires token scope `read:project` to be granted by a maintainer session.
