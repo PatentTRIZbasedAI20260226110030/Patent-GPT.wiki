@@ -2,156 +2,145 @@
 
 ## Overview
 
-Patent-GPT follows a **Service Layer + LangGraph Core** architecture. FastAPI routes delegate to a service layer, where each pipeline stage is a standalone, independently testable service. LangGraph is used only for the evasion loop (Stage 3) where stateful iteration is needed.
+Patent-GPT uses an **All-in-LangGraph** architecture with 8 nodes and 3 conditional edges. The entire patent generation pipeline is modeled as a single LangGraph state machine. FastAPI routes trigger the pipeline via `PatentPipeline` (`app/services/reasoning_agent.py`).
 
 ## System Diagram
 
-```
-┌───────────────────────────────────────────────────┐
-│                  FastAPI Server                    │
-├───────────────────────────────────────────────────┤
-│  POST /api/v1/patent/generate                     │
-│                    │                              │
-│                    ▼                              │
-│  ┌────────────────────────────────────────────┐   │
-│  │         PatentService (Orchestrator)        │   │
-│  │                                            │   │
-│  │  ┌──────────┐  ┌──────────┐  ┌──────────┐ │   │
-│  │  │ Stage 1  │→ │ Stage 2  │→ │ Stage 3  │ │   │
-│  │  │   TRIZ   │  │  Patent  │  │ Reasoning│ │   │
-│  │  │Classifier│  │ Searcher │  │  Agent   │ │   │
-│  │  └──────────┘  └──────────┘  └────┬─────┘ │   │
-│  │                                   │        │   │
-│  │                   ┌───────────────┘        │   │
-│  │                   ▼                        │   │
-│  │  similarity>80%? ─YES─→ Evasion Loop       │   │
-│  │       │                   (max 3x)        │   │
-│  │       NO                    │              │   │
-│  │       │         ◄───────────┘              │   │
-│  │       ▼                                    │   │
-│  │  ┌──────────┐                              │   │
-│  │  │ Stage 4  │ → JSON + DOCX               │   │
-│  │  │  Draft   │                              │   │
-│  │  │Generator │                              │   │
-│  │  └──────────┘                              │   │
-│  └────────────────────────────────────────────┘   │
-└───────────────────────────────────────────────────┘
-        │                    │
-        ▼                    ▼
-  ┌──────────┐        ┌───────────┐
-  │ ChromaDB │        │ KIPRISplus│
-  │(Vector DB)│       │  Open API │
-  └──────────┘        └───────────┘
+```text
+┌──────────────────────────────────────────────────────────────┐
+│                       FastAPI Server                          │
+├──────────────────────────────────────────────────────────────┤
+│  POST /api/v1/patent/generate                                │
+│  POST /api/v1/patent/generate/stream (SSE)                   │
+│                         │                                    │
+│                         ▼                                    │
+│  ┌──────────────────────────────────────────────────────┐    │
+│  │            PatentPipeline (LangGraph)                  │    │
+│  │                                                       │    │
+│  │  classify_triz → search_internal → evaluate_context   │    │
+│  │                       ▲                    │          │    │
+│  │                       │         sufficient / insufficient │
+│  │                       │           │           │        │    │
+│  │                       │     generate_idea  search_kipris │  │
+│  │                       │           │           │        │    │
+│  │                       │           ◄───────────┘        │    │
+│  │                       │           │                    │    │
+│  │                       │     evaluate_novelty           │    │
+│  │                       │           │                    │    │
+│  │                       │     novel / not_novel          │    │
+│  │                       │       │         │              │    │
+│  │                       │  draft_patent   evade          │    │
+│  │                       └─────────────────┘              │    │
+│  └──────────────────────────────────────────────────────┘    │
+└──────────────────────────────────────────────────────────────┘
+         │                    │                    │
+         ▼                    ▼                    ▼
+   ┌──────────┐        ┌───────────┐        ┌──────────┐
+   │ ChromaDB │        │ KIPRISplus│        │  Gemini  │
+   │(Vector DB)│       │  Open API │        │3.0 Flash │
+   └──────────┘        └───────────┘        └──────────┘
 ```
 
-## 4-Stage Pipeline
+## 8-Node Pipeline
 
-### Stage 1: TRIZ Classifier
+| Node | Purpose | Tech |
+| :-- | :-- | :-- |
+| `classify_triz` | LLM judges top-3 TRIZ principles from problem description | Gemini 3.0 Flash |
+| `search_internal` | Hybrid search ChromaDB (BM25 + dense + CrossEncoder rerank) | CrossEncoder |
+| `evaluate_context` | CRAG: LLM judges if retrieved context is sufficient | Gemini 3.0 Flash |
+| `search_kipris` | Fallback: KIPRISplus API call when internal context insufficient | httpx |
+| `generate_idea` | Generate invention idea using TRIZ principles + prior art | Gemini 3.0 Flash |
+| `evaluate_novelty` | Evaluate patentability/novelty vs prior art | Gemini 3.0 Flash |
+| `evade` | Redesign idea to differentiate from prior art (loop back) | Gemini 3.0 Flash |
+| `draft_patent` | Structured output → PatentDraft (KIPO format) + DOCX | Gemini 3.0 Flash |
 
-**Purpose:** Map a user's keyword or problem description to relevant TRIZ inventive principles.
+## 3 Conditional Edges
 
-- **Model:** GPT-4o-mini (cost-efficient for classification)
-- **Method:** LLM-based routing with few-shot prompting
-- **Input:** Keyword + problem description + optional domain
-- **Output:** List of applicable TRIZ principles with inventive idea
-- **Data:** `data/triz_principles.json` (40 principles with Korean descriptions)
+1. **After `evaluate_context`:** If context is sufficient → `generate_idea`. If insufficient → `search_kipris` → `generate_idea`.
+2. **After `evaluate_novelty`:** If novel (score below threshold) → `draft_patent`. If not novel → `evade` (loop back to `evaluate_novelty`).
+3. **After `evade`:** If max attempts reached → `draft_patent` (proceed with best attempt). Otherwise → loop.
 
-### Stage 2: Patent Searcher (Hybrid Search)
+## CRAG Pattern (Corrective RAG)
 
-**Purpose:** Find existing patents similar to the generated idea to evaluate novelty.
+The `evaluate_context` node implements the **CRAG** (Corrective RAG) pattern:
 
-**Retrieval strategy — three layers:**
+1. After internal ChromaDB search, an LLM evaluates whether the retrieved documents are sufficient to answer the query
+2. If **sufficient** — proceed directly to idea generation using internal context
+3. If **insufficient** — fall back to the external KIPRISplus API for additional prior art, then proceed
 
-1. **BM25 (Sparse):** Keyword-based retrieval using `rank-bm25`. Catches exact terminology matches that vector search may miss (e.g., specific patent terms like "열방출 구조체").
+This ensures the pipeline gracefully handles gaps in the local patent corpus.
 
-2. **Vector Search (Dense):** Semantic similarity via ChromaDB with `text-embedding-3-small` embeddings. Catches conceptually similar patents even when wording differs.
+## Key State Model
 
-3. **Cross-Encoder Reranking:** `sentence-transformers` Cross-Encoder rescores the merged candidate list. Produces a final ranked list with calibrated similarity scores.
+**AgentState** (`app/models/state.py`) — LangGraph TypedDict tracking:
+- `problem_description`, `technical_field` — user input
+- `triz_principles` — classified TRIZ principles
+- `similar_patents` — retrieved prior art
+- `context_sufficient` — CRAG evaluation result
+- `novelty_score` — current novelty assessment
+- `current_step` — for SSE streaming progress updates
+- `evasion_count` — tracks evasion loop iterations
+
+## Hybrid Search (search_internal)
+
+Three-layer retrieval strategy:
+
+1. **BM25 (Sparse):** Keyword-based retrieval using `rank-bm25`. Catches exact terminology matches (e.g., "열방출 구조체").
+2. **Vector Search (Dense):** Semantic similarity via ChromaDB with `text-embedding-3-small` embeddings. Catches conceptually similar patents.
+3. **Cross-Encoder Reranking:** `sentence-transformers` Cross-Encoder rescores the merged candidate list for calibrated similarity scores.
 
 **Parameters:**
 - `RETRIEVAL_TOP_K=20` — candidates from each retriever
 - `RERANK_TOP_K=5` — final results after reranking
 
-### Stage 3: Reasoning Agent (LangGraph Evasion Loop)
-
-**Purpose:** If the top patent similarity exceeds the threshold, autonomously redesign the idea to improve novelty.
-
-**LangGraph state machine:**
-
-```
-┌─────────────┐
-│  Evaluate    │ ← receives idea + similar patents
-│  Similarity  │
-└──────┬──────┘
-       │
-       ▼
-  similarity > 80%?
-    │         │
-   YES        NO
-    │         │
-    ▼         ▼
-┌────────┐  ┌────────┐
-│ Evade  │  │  Pass  │ → proceed to Stage 4
-│ Design │  └────────┘
-└───┬────┘
-    │ (redesigned idea)
-    │
-    ▼
-  attempts < 3?
-    │       │
-   YES      NO
-    │       │
-    ▼       ▼
-  (loop)  ┌────────┐
-          │  Pass  │ → proceed with best attempt
-          └────────┘
-```
-
-- **Threshold:** `SIMILARITY_THRESHOLD=0.8`
-- **Max iterations:** `MAX_EVASION_ATTEMPTS=3`
-- **State:** Managed via `AgentState` Pydantic model
-
-### Stage 4: Draft Generator
-
-**Purpose:** Produce a structured patent draft in KIPO (Korean IP Office) format.
-
-- **Model:** GPT-4o with Pydantic structured output
-- **Format (KIPO standard):**
-  - 발명의 명칭 (Title)
-  - 요약 (Abstract)
-  - 청구항 (Claims)
-  - 배경기술 (Background)
-  - 해결과제 (Problem to Solve)
-  - 해결수단 (Solution)
-  - 발명의 효과 (Effects)
-- **Export:** JSON response + DOCX file via `python-docx`
-
 ## Data Flow
 
+```text
+User Input (problem_description, technical_field)
+  │
+  ▼
+classify_triz()
+  → top-3 TRIZ principles with matching_score
+  │
+  ▼
+search_internal()
+  → similar patents from ChromaDB (BM25 + vector + rerank)
+  │
+  ▼
+evaluate_context()
+  → context_sufficient: true/false (CRAG)
+  │
+  ├─ sufficient ──→ generate_idea()
+  │                   │
+  └─ insufficient ─→ search_kipris() → generate_idea()
+                                          │
+                                          ▼
+                                    evaluate_novelty()
+                                          │
+                                    ├─ novel ──→ draft_patent() → PatentDraft + DOCX
+                                    │
+                                    └─ not novel ─→ evade() → (loop back)
 ```
-User Input (keyword, problem, domain)
-  │
-  ▼
-TRIZClassifier.classify()
-  → TRIZ principles + inventive idea
-  │
-  ▼
-PatentSearcher.search()
-  → similar patents with scores
-  │
-  ▼
-ReasoningAgent.evaluate()
-  → possibly redesigned idea + novelty confirmation
-  │
-  ▼
-DraftGenerator.generate()
-  → PatentDraft (JSON) + DOCX file
-```
+
+## Key Files
+
+| File | Purpose |
+| :-- | :-- |
+| `app/services/reasoning_agent.py` | PatentPipeline — LangGraph graph definition, all 8 nodes |
+| `app/services/patent_service.py` | Thin wrapper over PatentPipeline |
+| `app/services/patent_searcher.py` | Hybrid search (BM25 + ChromaDB + CrossEncoder) |
+| `app/services/triz_classifier.py` | TRIZ classification (standalone async function) |
+| `app/services/draft_generator.py` | Structured output + DOCX generation |
+| `app/models/state.py` | AgentState TypedDict |
+| `app/models/patent_draft.py` | PatentDraft + SimilarPatent models |
+| `app/models/triz.py` | TRIZPrinciple model |
+| `app/prompts/` | Centralized LLM prompts (classifier, evasion, triz_expert, novelty, crag) |
 
 ## External Dependencies
 
 | Service | Purpose | Auth |
 | :-- | :-- | :-- |
-| OpenAI API | LLM generation + embeddings | `OPENAI_API_KEY` |
-| KIPRISplus API | Korean patent data | `KIPRIS_API_KEY` |
+| Google Gemini API | LLM generation (all pipeline nodes) | `GOOGLE_API_KEY` |
+| OpenAI API | Embeddings only (`text-embedding-3-small`) | `OPENAI_API_KEY` |
+| KIPRISplus API | Korean patent data (fallback search) | `KIPRIS_API_KEY` |
 | ChromaDB | Local vector storage | No auth (local) |

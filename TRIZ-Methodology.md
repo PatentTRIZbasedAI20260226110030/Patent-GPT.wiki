@@ -74,7 +74,7 @@ Patent-GPT uses all 40 TRIZ principles stored in `data/triz_principles.json`. Be
 
 ### Few-Shot Persona Classification
 
-The TRIZ Classifier (Stage 1) uses **LLM-based routing with few-shot prompting** to map user problems to relevant principles. The approach:
+The TRIZ Classifier (`classify_triz` node) uses **Gemini 3.0 Flash** with few-shot prompting to map user problems to relevant principles. The approach:
 
 1. **System prompt** establishes the LLM as a TRIZ expert persona who deeply understands each principle
 2. **Few-shot examples** demonstrate correct classification for diverse problem domains:
@@ -85,7 +85,7 @@ The TRIZ Classifier (Stage 1) uses **LLM-based routing with few-shot prompting**
                   #35 Parameter changes (phase-change cooling material)
    ```
 3. **User input** is classified against the 40 principles
-4. **Output** includes: selected principles, reasoning for each, and a synthesized inventive idea
+4. **Output** includes: selected principles with `matching_score`, reasoning for each, and a synthesized inventive idea
 
 ### Why LLM-Based (Not Rule-Based)?
 
@@ -101,32 +101,47 @@ Traditional TRIZ software uses the **Contradiction Matrix** — a lookup table m
 
 The tradeoff is determinism — the matrix always gives the same answer for the same contradiction, while LLM outputs may vary. Patent-GPT mitigates this with structured output (Pydantic) and temperature control.
 
+> **Future (v0.7.0):** The TRIZ Contradiction Matrix is planned as a complementary feature alongside LLM classification, enabling hybrid principle selection.
+
 ### Classification → Search → Evasion Flow
 
 ```
 User: "배터리 충전이 너무 오래 걸린다" (Battery charging takes too long)
          │
          ▼
-   TRIZ Classifier
+   classify_triz (Gemini 3.0 Flash)
    → Principle #21 (고속 처리 / Skipping)
    → Principle #28 (기계 시스템 대체 / Replace mechanical)
    → Principle #35 (매개변수 변경 / Parameter changes)
    → Idea: "무선 충전 중 열에너지를 재활용하여 충전 속도를 높이는 시스템"
          │
          ▼
-   Patent Searcher (Hybrid)
+   search_internal (Hybrid: BM25 + ChromaDB + CrossEncoder)
    → Found 5 similar patents, top score: 0.85
          │
          ▼
-   Reasoning Agent
+   evaluate_context (CRAG)
+   → Context sufficient → proceed
+         │
+         ▼
+   generate_idea (Gemini 3.0 Flash)
+   → Synthesized inventive idea
+         │
+         ▼
+   evaluate_novelty (Gemini 3.0 Flash)
    → Score 0.85 > threshold 0.80 → trigger evasion
+         │
+         ▼
+   evade (Gemini 3.0 Flash)
    → Redesign: differentiate by adding Principle #22 (전화위복)
    → "충전 시 발생하는 열을 배터리 예열에 활용하여 저온 환경에서도
       급속 충전이 가능한 이중 활용 시스템"
-   → Re-search: top score now 0.68 → pass
          │
          ▼
-   Draft Generator → KIPO format patent draft
+   evaluate_novelty → Re-search: top score now 0.68 → pass
+         │
+         ▼
+   draft_patent → KIPO format patent draft + DOCX
 ```
 
 ## References
