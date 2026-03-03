@@ -3,10 +3,9 @@
 ## Prerequisites
 
 - **Python 3.11+**
-- **Node.js** (for frontend)
-- **Google API Key** (Gemini 3.0 Flash — required for LLM calls)
-- **OpenAI API Key** (for embeddings — optional but recommended)
-- **KIPRISplus API Key** (for external patent search fallback — issued via [Korea Public Data Portal](https://www.data.go.kr/))
+- **Node.js 18+** (for frontend)
+- **OpenAI API Key** (required — for LLM reasoning + embeddings)
+- **KIPRISplus API Key** (optional — for external patent search, issued via [Korea Public Data Portal](https://www.data.go.kr/))
 
 ## Backend Setup
 
@@ -32,20 +31,14 @@ pip install -e ".[dev]"
 cp .env.example .env
 ```
 
-Edit `.env` and fill in your API keys:
+Edit `.env` and add your API key:
 
 ```env
-GOOGLE_API_KEY=...                      # Required: Gemini 3.0 Flash
-OPENAI_API_KEY=sk-...                   # Optional: embeddings (text-embedding-3-small)
-KIPRIS_API_KEY=...                      # Optional: KIPRISplus patent search fallback
-SIMILARITY_THRESHOLD=0.8               # Evasion loop triggers above this
-MAX_EVASION_ATTEMPTS=3                 # Max redesign iterations
-RETRIEVAL_TOP_K=20                     # Candidates from hybrid search
-RERANK_TOP_K=5                         # Final results after reranking
-CHROMA_PERSIST_DIR=./data/chromadb
+OPENAI_API_KEY=sk-...                  # Required
+KIPRIS_API_KEY=...                     # Optional
 ```
 
-Configuration is loaded via `app/config.py` using `pydantic-settings`.
+See `.env.example` for all available settings. Configuration is loaded via `app/config.py` using `pydantic-settings`.
 
 ### 4. Ingest patent data
 
@@ -94,45 +87,27 @@ Opens at `http://localhost:3000`.
 
 ## Testing
 
-### Backend
-
 ```bash
-# Run all tests
+# Backend — 88 tests
 pytest
+pytest tests/test_patent_service.py     # Single file
+pytest -k "test_generate"               # Pattern match
 
-# Run a single test file
-pytest tests/test_patent_service.py
-
-# Run tests matching a pattern
-pytest -k "test_generate"
-```
-
-Tests use `asyncio_mode = "auto"` for async test support.
-
-### Frontend
-
-```bash
+# Frontend
 cd frontend
-npm run lint     # ESLint
 npm run build    # Type check + build
+npm run lint     # ESLint
 ```
 
 ## Linting
 
-### Backend (Ruff)
-
 ```bash
-ruff check .           # Lint
-ruff check . --fix     # Lint with autofix
-```
+# Backend (Ruff) — Python 3.11+, 100-char lines, rules E/F/I/W
+ruff check .
+ruff check . --fix
 
-Configuration: Python 3.11+ target, 100-char line length, rules E/F/I/W.
-
-### Frontend (ESLint)
-
-```bash
-cd frontend
-npm run lint
+# Frontend (ESLint)
+cd frontend && npm run lint
 ```
 
 ## Storage
@@ -141,17 +116,17 @@ npm run lint
 | :-- | :-- | :--: |
 | `data/chromadb/` | ChromaDB vector store | gitignored |
 | `data/drafts/` | Generated DOCX patent drafts | gitignored |
-| `data/triz_principles.json` | 40 TRIZ inventive principles (static) | checked in |
+| `data/triz_principles.json` | 40 TRIZ inventive principles | checked in |
+| `data/triz_contradiction_matrix.json` | 39×39 Altshuller matrix | checked in |
 
-## Common Tasks
+## Quick Reference
 
 | Task | Command |
 | :-- | :-- |
 | Activate virtualenv | `source .venv/bin/activate` |
-| Run backend (dev) | `uvicorn app.main:app --reload` |
-| Run frontend (dev) | `cd frontend && npm run dev` |
+| Run backend | `uvicorn app.main:app --reload` |
+| Run frontend | `cd frontend && npm run dev` |
 | Run all tests | `pytest` |
 | Lint backend | `ruff check .` |
 | Lint frontend | `cd frontend && npm run lint` |
-| Build frontend | `cd frontend && npm run build` |
 | Ingest patents | `python scripts/ingest_patents.py "키워드" --max 100` |
